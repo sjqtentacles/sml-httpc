@@ -26,7 +26,7 @@ both [MLton](http://mlton.org/) and [Poly/ML](https://www.polyml.org/).
 
 ## Status
 
-- 92 assertions, green on MLton and Poly/ML (byte-identical output).
+- 146 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-http` + `sml-uri` (Layout B), so the repo builds standalone.
 - **Strict `Content-Length` parsing.** A value that is not plain digits, that is
   over 2147483647, or that is repeated with different values is `Failed`, as RFC
@@ -42,7 +42,7 @@ both [MLton](http://mlton.org/) and [Poly/ML](https://www.polyml.org/).
   - **Response framing** fed whole, byte-by-byte, and in odd-sized chunks:
     Content-Length bodies, `Transfer-Encoding: chunked` reassembly,
     close-delimited bodies (via `finish`), bodyless statuses (204/304/1xx) and
-    `HEAD` responses.
+    `HEAD` responses, and the tunnel after a 2xx response to `CONNECT`.
   - **keep-alive vs close** for HTTP/1.1 and HTTP/1.0 defaults and explicit
     `Connection` headers; **pipelining** (leftover bytes returned); **redirect**
     target resolution (301/302/303/307/308) with relative `Location` resolved
@@ -142,7 +142,7 @@ val redirectTarget : { request : request, response : Http.response } -> string o
 
 | Function | Behavior |
 | --- | --- |
-| `buildRequest req` | exact origin-form request bytes + `host:port`; adds `Host` (from the URL, userinfo stripped) and `Content-Length` (non-empty body) when absent; raises `Httpc` if the URL has no host |
+| `buildRequest req` | exact origin-form request bytes + `host:port`; adds `Host` (from the URL, userinfo stripped) and `Content-Length` (non-empty body) when absent; raises `Httpc` if the URL has no host, a bad port or a scheme other than http/https |
 | `feed conn bytes` | push received bytes into the decoder: `NeedMore` (keep reading), `Complete` (response + leftover + keep-alive), or `Failed` |
 | `finish conn` | end-of-stream: completes a close-delimited body, else `Failed` if still truncated |
 | `redirectTarget {request, response}` | absolute URL to follow for a 3xx with `Location` (relative resolved against the request URL), else `NONE` |

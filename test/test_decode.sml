@@ -134,6 +134,52 @@ struct
       val () = check "ignored on a 304"
                  (isComplete (safeFeed "HTTP/1.1 304 Not Modified\r\nContent-Length: x\r\n\r\n"))
 
+      val () = section "Connection and Transfer-Encoding are token lists"
+      fun ka version connection =
+        optKa (safeFeed (version ^ " 200 OK\r\nConnection: " ^ connection
+                         ^ "\r\nContent-Length: 0\r\n\r\n"))
+      val () = checkString "x-close-hint is not close" ("SOME true", ka "HTTP/1.1" "x-close-hint")
+      val () = checkString "close in a list" ("SOME false", ka "HTTP/1.1" "foo , Close")
+      val () = checkString "close wins over keep-alive" ("SOME false", ka "HTTP/1.1" "keep-alive, close")
+      val () = checkString "no-keep-alive is not keep-alive" ("SOME false", ka "HTTP/1.0" "no-keep-alive")
+      val () = checkString "Keep-Alive in a list" ("SOME true", ka "HTTP/1.0" "x, Keep-Alive")
+      fun te fields = safeFeed ("HTTP/1.1 200 OK\r\n" ^ fields ^ "\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+      fun toEnd p = case p of Httpc.NeedMore cn => Httpc.finish cn | p => p
+      val raw = "SOME 5\r\nhello\r\n0\r\n\r\n"
+      val () = checkString "chunked last" ("SOME hello", optBody (te "Transfer-Encoding: gzip, Chunked"))
+      val () = checkString "chunked in the last field"
+                 ("SOME hello", optBody (te "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked"))
+      val () = checkString "chunked with a parameter"
+                 ("SOME hello", optBody (te "Transfer-Encoding: chunked ;a=b"))
+      val () = check "x-chunked needs the end of the stream" (isNeedMore (te "Transfer-Encoding: x-chunked"))
+      val () = checkString "x-chunked is not chunked" (raw, optBody (toEnd (te "Transfer-Encoding: x-chunked")))
+      val () = checkString "chunked not last" (raw, optBody (toEnd (te "Transfer-Encoding: chunked, gzip")))
+      val both = te "Transfer-Encoding: chunked\r\nContent-Length: 3"
+      val () = checkString "chunked wins over Content-Length" ("SOME hello", optBody both)
+      val () = checkString "both fields: not keep-alive" ("SOME false", optKa both)
+      val () = checkString "only chunked: keep-alive" ("SOME true", optKa (te "Transfer-Encoding: chunked"))
+      val () = checkString "another coding wins over Content-Length"
+                 (raw, optBody (toEnd (te "Transfer-Encoding: gzip\r\nContent-Length: 3")))
+
+      val () = section "CONNECT"
+      fun connect s = Httpc.feed (Httpc.newConnForMethod "CONNECT") s
+      val tunnel = connect "HTTP/1.1 200 Connection established\r\n\r\n"
+      val () = checkString "2xx has no body" ("SOME ", optBody tunnel)
+      val tunnel = connect "HTTP/1.1 299 X\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\nbytes"
+      val () = checkString "2xx ignores the length fields" ("SOME ", optBody tunnel)
+      val () = checkString "tunnel bytes are leftover" ("SOME \"bytes\"", optLeftover tunnel)
+      val () = checkString "a refusal has a body"
+                 ("SOME no", optBody (connect "HTTP/1.1 407 X\r\nContent-Length: 2\r\n\r\nno"))
+      val () = check "GET is unaffected" (isNeedMore (safeFeed "HTTP/1.1 200 OK\r\n\r\n"))
+
+      val () = section "status line"
+      fun line l = safeFeed (l ^ "\r\nContent-Length: 0\r\n\r\n")
+      val () = List.app (fn l => check ("Failed: " ^ l) (isFailed (line l)))
+        ["HTTP/1.1 200abc OK", "HTTP/1.1 -200 OK", "HTTP/1.1 20 OK", "HTTP/1.1 2000 OK",
+         "HTTP/1.1  200 OK", "XYZ 200 OK", "http/1.1 200 OK", "HTTP/1 200 OK", "HTTP/1.10 200 OK"]
+      val () = List.app (fn l => check ("Complete: " ^ l) (isComplete (line l)))
+        ["HTTP/1.1 200 OK", "HTTP/1.0 404 Not Found", "HTTP/1.1 200 ", "HTTP/1.1 200"]
+
       val () = section "oversized chunk size"
       fun ch size = safeFeed ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ^ size)
       val () = checkString "80000000 -> Failed"
