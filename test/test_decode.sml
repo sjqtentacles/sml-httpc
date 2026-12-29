@@ -84,39 +84,55 @@ struct
       (* A Content-Length past 2^31 must not crash the decoder. On this
          toolchain MLton's Int is 32-bit and Poly/ML's is 63-bit (both fixed
          width; only IntInf is arbitrary), so an unchecked Int.fromString would
-         raise Overflow on MLton and diverge from Poly/ML. The documented
-         failure for an unusable Content-Length is NONE, so the decoder degrades
-         to close-delimited framing (keepAlive=false). Wrap in a handler so a
-         raise surfaces as a clean FAIL rather than aborting the binary. *)
+         raise Overflow on MLton and diverge from Poly/ML. An unusable
+         Content-Length is an unrecoverable framing error (RFC 9112 6.3), so the
+         response is Failed. Wrap in a handler so a raise surfaces as a clean
+         FAIL rather than aborting the binary. *)
       fun safeFeed s = Httpc.feed (newGet ()) s handle _ => Httpc.Failed "RAISED"
-      fun safeFinishOf p = (case p of Httpc.NeedMore cn => Httpc.finish cn | q => q)
-                           handle _ => Httpc.Failed "RAISED"
+      fun failedWith (Httpc.Failed m) = m | failedWith _ = "not Failed"
       val big31 = "HTTP/1.1 200 OK\r\nContent-Length: 2147483648\r\n\r\nbody-bytes"
       val big12 = "HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\n\r\nbody-bytes"
-      val r31 = safeFeed big31
-      val () = check "Content-Length 2^31: does not raise, NeedMore" (isNeedMore r31)
-      val r31done = safeFinishOf r31
-      val () = check "Content-Length 2^31: finishes close-delimited" (isComplete r31done)
-      val () = checkString "Content-Length 2^31: body is the rest"
-                 ("SOME body-bytes", optBody r31done)
-      val () = checkString "Content-Length 2^31: not keep-alive"
-                 ("SOME false", optKa r31done)
-      val r12 = safeFeed big12
-      val () = check "Content-Length 12 digits: does not raise, NeedMore" (isNeedMore r12)
-      val r12done = safeFinishOf r12
-      val () = check "Content-Length 12 digits: finishes close-delimited" (isComplete r12done)
+      val () = checkString "Content-Length 2^31 -> Failed"
+                 ("Content-Length too large", failedWith (safeFeed big31))
+      val () = checkString "Content-Length 12 digits -> Failed"
+                 ("Content-Length too large", failedWith (safeFeed big12))
+      val () = check "Content-Length 2^31-1 waits for the body"
+                 (isNeedMore (safeFeed "HTTP/1.1 200 OK\r\nContent-Length: 2147483647\r\n\r\nbody"))
       (* A normal, in-range Content-Length still frames exactly. *)
       val rok = safeFeed "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA"
       val () = checkString "normal Content-Length still frames" ("SOME hello", optBody rok)
 
       val () = section "negative Content-Length"
       fun cl v = safeFeed ("HTTP/1.1 200 OK\r\nContent-Length: " ^ v ^ "\r\n\r\nhello")
-      fun failedWith (Httpc.Failed m) = m | failedWith _ = "not Failed"
       val () = checkString "-5" ("negative Content-Length", failedWith (cl "-5"))
       val () = checkString "-1" ("negative Content-Length", failedWith (cl "-1"))
       val () = checkString "below the 32-bit range"
                  ("negative Content-Length", failedWith (cl "-99999999999"))
       val () = checkString "0 is an empty body" ("SOME ", optBody (cl "0"))
+
+      val () = section "malformed and repeated Content-Length (RFC 9112 6.3)"
+      val () = List.app
+        (fn v => checkString ("malformed: " ^ v) ("malformed Content-Length", failedWith (cl v)))
+        ["5abc", "+5", "~5", "0x5", "5 5", "abc", "", ",", "5, x", "-"]
+      val () = checkString "list of equal values" ("SOME hello", optBody (cl "5, 5"))
+      val () = checkString "empty list items" ("SOME hello", optBody (cl "5,, 5,"))
+      val () = checkString "list of different values"
+                 ("conflicting Content-Length values", failedWith (cl "2, 5"))
+      val () = checkString "leading zeros" ("SOME hello", optBody (cl "005"))
+      val () = checkString "blanks around the value" ("SOME hello", optBody (cl "  5 "))
+      fun twice (a, b) = cl (a ^ "\r\nContent-Length: " ^ b)
+      val () = checkString "repeated field, same value" ("SOME hello", optBody (twice ("5", "5")))
+      val () = checkString "repeated field, different values"
+                 ("conflicting Content-Length values", failedWith (twice ("2", "5")))
+      val () = checkString "ignored when chunked"
+                 ("SOME hello", optBody (safeFeed
+                    "HTTP/1.1 200 OK\r\nContent-Length: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"))
+      val () = checkString "ignored next to another Transfer-Encoding"
+                 ("SOME hello", optBody
+                    (case safeFeed "HTTP/1.1 200 OK\r\nContent-Length: x\r\nTransfer-Encoding: gzip\r\n\r\nhello" of
+                         Httpc.NeedMore cn => Httpc.finish cn | p => p))
+      val () = check "ignored on a 304"
+                 (isComplete (safeFeed "HTTP/1.1 304 Not Modified\r\nContent-Length: x\r\n\r\n"))
 
       val () = section "oversized chunk size"
       fun ch size = safeFeed ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ^ size)

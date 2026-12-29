@@ -55,13 +55,12 @@ sig
     | Complete of { response : Http.response, leftover : string, keepAlive : bool }
     | Failed of string
 
-  (* Feed received bytes into the decoder. A Content-Length header is
-     range-checked via IntInf (bounded to a fixed 32-bit signed range): an
-     oversized or non-numeric value is treated as absent (close-delimited
-     framing) rather than raising Overflow, so behaviour is identical under
-     MLton (32-bit Int) and Poly/ML (63-bit Int); both are fixed width, only
-     IntInf is arbitrary precision. A negative Content-Length, or a chunk size
-     above the same range, is Failed. *)
+  (* Feed received bytes into the decoder. A Content-Length that is not plain
+     digits, that is over 2147483647, or that is repeated with different values
+     is Failed (RFC 9112 section 6.3), as is a chunk size over 2147483647. The
+     limit is the same under MLton (32-bit Int) and Poly/ML (63-bit Int), and
+     nothing raises Overflow. A bad Content-Length is ignored when the response
+     has no body or has a Transfer-Encoding. *)
   val feed : conn -> string -> progress
 
   (* Signal that the peer closed the connection (end of stream). Completes a

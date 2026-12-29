@@ -15,19 +15,6 @@ struct
     Substring.string (Substring.dropr Char.isSpace
       (Substring.dropl Char.isSpace (Substring.full s)))
 
-  (* Parse an int from untrusted input without ever raising Overflow. On this
-     toolchain MLton's Int is 32-bit and Poly/ML's is 63-bit (both fixed
-     width; only IntInf is arbitrary), so a plain Int.fromString raises
-     Overflow on MLton for a value past 2^31 while Poly/ML would accept it: a
-     crash and a cross-compiler divergence. Parse via IntInf and bound to a
-     fixed 32-bit signed range so both compilers behave identically. Every
-     negative value, however large, is returned as ~1 for the caller to reject. *)
-  fun parseIntBounded s =
-    case IntInf.fromString s of
-        SOME n => if n < 0 then SOME ~1
-                  else if n <= 2147483647 then SOME (IntInf.toInt n) else NONE
-      | NONE => NONE
-
   fun findChar c s =
     let val n = String.size s
         fun go i = if i >= n then NONE
@@ -176,6 +163,36 @@ struct
       | NONE => default
     end
 
+  datatype bodyLength = NoLength | Length of int | BadLength of string
+
+  (* The body length given by the Content-Length fields of a message (RFC 9112
+     section 6.3): plain digits, or a list of equal values, whether in one
+     field or several. Empty list items are skipped (RFC 9110 section
+     5.6.1.2). The digits are read as an IntInf and limited to 32 bits,
+     since MLton's Int is 32-bit and Poly/ML's 63-bit: Int.fromString would
+     raise Overflow on one and not on the other. *)
+  fun contentLength [] = NoLength
+    | contentLength fields =
+        let
+          val items = List.map trim
+            (List.concat (List.map (String.fields (fn c => c = #",")) fields))
+          val values = List.filter (fn s => s <> "") items
+          fun digits s = s <> "" andalso CharVector.all Char.isDigit s
+          fun negative s =
+            String.isPrefix "-" s andalso digits (String.extract (s, 1, NONE))
+        in
+          if List.exists negative values then BadLength "negative Content-Length"
+          else if not (List.all digits values) then BadLength "malformed Content-Length"
+          else
+            case List.mapPartial IntInf.fromString values of
+                [] => BadLength "malformed Content-Length"
+              | n :: more =>
+                  if List.exists (fn m => m <> n) more
+                  then BadLength "conflicting Content-Length values"
+                  else if n > 2147483647 then BadLength "Content-Length too large"
+                  else Length (IntInf.toInt n)
+        end
+
   datatype chunkScan = ChunkNeed | ChunkBad | ChunkDone of int
 
   (* Scan a chunked body for completeness; ChunkDone carries the number of
@@ -236,10 +253,13 @@ struct
                   (case Headers.getCombined hdrs "Transfer-Encoding" of
                      SOME v => containsSub "chunked" (lower v)
                    | NONE => false)
-                val clOpt =
-                  (case Headers.get hdrs "Content-Length" of
-                     SOME v => parseIntBounded (trim v)
-                   | NONE => NONE)
+                (* Transfer-Encoding overrides a Content-Length, so a bad one
+                   next to it is no error *)
+                val length =
+                  case contentLength (Headers.getAll hdrs "Content-Length") of
+                      BadLength why => if Headers.has hdrs "Transfer-Encoding"
+                                       then NoLength else BadLength why
+                    | other => other
                 val noBody = isHead method orelse statusNoBody (#status resp)
                 val ka = keepAlive resp
                 fun completeKa k b leftover =
@@ -260,14 +280,14 @@ struct
                           | NONE => Failed "chunked decode failed"
                        end)
                 else
-                  (case clOpt of
-                     SOME nlen =>
-                       if nlen < 0 then Failed "negative Content-Length"
-                       else if String.size rest >= nlen
+                  (case length of
+                     BadLength why => Failed why
+                   | Length nlen =>
+                       if String.size rest >= nlen
                        then complete (String.substring (rest, 0, nlen))
                                      (String.extract (rest, nlen, NONE))
                        else if atEof then Failed "truncated body" else more ()
-                   | NONE =>
+                   | NoLength =>
                        (* close-delimited: body runs to end of stream, which
                           means the peer must close, so the connection is not
                           reusable regardless of any Connection header. *)
