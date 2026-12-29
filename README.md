@@ -26,15 +26,13 @@ both [MLton](http://mlton.org/) and [Poly/ML](https://www.polyml.org/).
 
 ## Status
 
-- 75 assertions, green on MLton and Poly/ML (byte-identical output).
+- 92 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-http` + `sml-uri` (Layout B), so the repo builds standalone.
-- **Robust `Content-Length` parsing.** The decoder range-checks the
-  `Content-Length` header via `IntInf`, bounded to a fixed 32-bit signed range:
-  an oversized value degrades to close-delimited framing (the documented
-  failure) instead of raising `Overflow`. On this toolchain MLton's `Int` is
-  32-bit and Poly/ML's is 63-bit (both fixed width; only `IntInf` is arbitrary
-  precision), so an unchecked parse would crash on MLton and diverge from
-  Poly/ML. A negative length, or a chunk size above the same range, is `Failed`.
+- **Strict `Content-Length` parsing.** A value that is not plain digits, that is
+  over 2147483647, or that is repeated with different values is `Failed`, as RFC
+  9112 section 6.3 requires; so is a chunk size over the same limit. The limit
+  is the same on MLton (32-bit `Int`) and Poly/ML (63-bit `Int`), where an
+  unchecked parse would raise `Overflow` on one and not on the other.
 - Covered behaviour:
   - **buildRequest** — origin-form request-target, `Host` derived from the URL
     authority (userinfo stripped), default ports (80/443), automatic
