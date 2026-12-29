@@ -12,57 +12,90 @@ struct
 
   val crlf = "\r\n"
 
-  (* Split a message into (head, body) at the first blank line (CRLF CRLF,
-     tolerating bare LF LF). *)
-  fun splitHeadBody s =
-    case Substring.position "\r\n\r\n" (Substring.full s) of
-        (h, rest) =>
-          if not (Substring.isEmpty rest)
-          then (Substring.string h, Substring.string (Substring.triml 4 rest))
-          else
-            (case Substring.position "\n\n" (Substring.full s) of
-                 (h2, rest2) =>
-                   if not (Substring.isEmpty rest2)
-                   then (Substring.string h2, Substring.string (Substring.triml 2 rest2))
-                   else (s, ""))
+  (* Read the line starting at index i, ended by CRLF or a bare LF. Returns the
+     line without its terminator and the index after it; NONE if no terminator
+     is left in s. *)
+  fun readLine s i =
+    let
+      val n = String.size s
+      fun find j =
+        if j >= n then NONE
+        else if String.sub (s, j) = #"\n" then SOME j
+        else find (j + 1)
+    in
+      case find i of
+          NONE => NONE
+        | SOME j =>
+            let val stop = if j > i andalso String.sub (s, j - 1) = #"\r" then j - 1 else j
+            in SOME (String.substring (s, i, stop - i), j + 1) end
+    end
 
-  (* Split head into lines, tolerating CRLF or LF. *)
-  fun headLines head =
-    List.map
-      (fn l => if String.isSuffix "\r" l
-               then String.substring (l, 0, String.size l - 1) else l)
-      (String.fields (fn c => c = #"\n") head)
+  (* Lines from index i up to the first empty line, and the index after that
+     empty line. NONE if there is no empty line. *)
+  fun readSection s i =
+    let
+      fun loop i acc =
+        case readLine s i of
+            NONE => NONE
+          | SOME ("", next) => SOME (List.rev acc, next)
+          | SOME (l, next) => loop next (l :: acc)
+    in
+      loop i []
+    end
 
   fun trim s =
     Substring.string (Substring.dropr Char.isSpace (Substring.dropl Char.isSpace (Substring.full s)))
 
-  (* Parse an int from untrusted input without ever raising Overflow. On this
-     toolchain MLton's Int is 32-bit and Poly/ML's is 63-bit (both fixed
-     width; only IntInf is arbitrary), so a plain Int.fromString raises
-     Overflow on MLton for a value past 2^31 while Poly/ML would accept it:
-     a crash and a cross-compiler divergence. Parse via IntInf and bound to a
-     fixed 32-bit signed range so both compilers behave identically. *)
-  fun parseIntBounded s =
-    case IntInf.fromString s of
-        SOME n => if n >= ~2147483648 andalso n <= 2147483647
-                  then SOME (IntInf.toInt n) else NONE
-      | NONE => NONE
+  (* Largest number accepted from untrusted input. It is the same on both
+     compilers although MLton's Int is 32-bit and Poly/ML's is 63-bit. *)
+  val maxNumber = 2147483647
+
+  (* One or more digits and nothing else, in the given base. The bound is
+     checked before multiplying, so this never raises Overflow. *)
+  fun parseDigits base s =
+    let
+      fun digit c =
+        if c >= #"0" andalso c <= #"9" then Char.ord c - Char.ord #"0"
+        else if c >= #"a" andalso c <= #"f" then Char.ord c - Char.ord #"a" + 10
+        else if c >= #"A" andalso c <= #"F" then Char.ord c - Char.ord #"A" + 10
+        else base
+      fun loop [] acc = SOME acc
+        | loop (c :: cs) acc =
+            let val d = digit c in
+              if d >= base orelse acc > (maxNumber - d) div base then NONE
+              else loop cs (acc * base + d)
+            end
+    in
+      if s = "" then NONE else loop (String.explode s) 0
+    end
+
+  fun parseContentLength s = parseDigits 10 s
+
+  (* status-code = 3DIGIT *)
+  fun parseStatus s = if String.size s = 3 then parseDigits 10 s else NONE
 
   (* Parse "Name: value" -> (Name, value), trimming OWS around value. *)
   fun parseHeaderLine line =
     case Substring.position ":" (Substring.full line) of
         (k, rest) =>
           if Substring.isEmpty rest then NONE
-          else SOME (Substring.string k, trim (Substring.string (Substring.triml 1 rest)))
+          else
+            let
+              val name = Substring.string k
+              val value = Substring.string (Substring.triml 1 rest)
+            in
+              if Headers.isValidName name andalso Headers.isValidValue value
+              then SOME (name, trim value)
+              else NONE
+            end
 
   fun parseHeaderLines lines =
     let
       fun loop [] acc = SOME (Headers.fromList (List.rev acc))
         | loop (l :: ls) acc =
-            if l = "" then loop ls acc
-            else (case parseHeaderLine l of
-                      SOME kv => loop ls (kv :: acc)
-                    | NONE => NONE)
+            (case parseHeaderLine l of
+                 SOME kv => loop ls (kv :: acc)
+               | NONE => NONE)
     in
       loop lines []
     end
@@ -73,40 +106,53 @@ struct
         (a :: b :: rest) => SOME (a, b, String.concatWith " " rest)
       | _ => NONE
 
+  (* method = token (RFC 9110 9.1) *)
+  val isValidMethod = Headers.isValidName
+
+  (* Non-empty, with no whitespace or control characters. *)
+  fun isValidTarget s =
+    s <> "" andalso List.all (fn c => c > #" " andalso c <> #"\127") (String.explode s)
+
+  (* HTTP-version = "HTTP/" DIGIT "." DIGIT *)
+  fun isValidVersion s =
+    String.size s = 8 andalso String.isPrefix "HTTP/" s
+    andalso Char.isDigit (String.sub (s, 5))
+    andalso String.sub (s, 6) = #"."
+    andalso Char.isDigit (String.sub (s, 7))
+
   fun parseRequest s =
-    let
-      val (head, body) = splitHeadBody s
-    in
-      case headLines head of
-          [] => NONE
-        | (start :: rest) =>
-            (case words3 start of
-                 SOME (method, target, version) =>
+    case readSection s 0 of
+        SOME (start :: rest, bodyStart) =>
+          (case words3 start of
+               SOME (method, target, version) =>
+                 if isValidMethod method andalso isValidTarget target
+                    andalso isValidVersion version
+                 then
                    (case parseHeaderLines rest of
                         SOME hs => SOME { method = method, target = target,
-                                         version = version, headers = hs, body = body }
+                                          version = version, headers = hs,
+                                          body = String.extract (s, bodyStart, NONE) }
                       | NONE => NONE)
-               | NONE => NONE)
-    end
+                 else NONE
+             | NONE => NONE)
+      | _ => NONE
 
   fun parseResponse s =
-    let
-      val (head, body) = splitHeadBody s
-    in
-      case headLines head of
-          [] => NONE
-        | (start :: rest) =>
-            (case words3 start of
-                 SOME (version, codeStr, reason) =>
-                   (case parseIntBounded codeStr of
-                        SOME code =>
-                          (case parseHeaderLines rest of
-                               SOME hs => SOME { version = version, status = code,
-                                                reason = reason, headers = hs, body = body }
-                             | NONE => NONE)
-                      | NONE => NONE)
-               | NONE => NONE)
-    end
+    case readSection s 0 of
+        SOME (start :: rest, bodyStart) =>
+          (case words3 start of
+               SOME (version, codeStr, reason) =>
+                 if isValidVersion version andalso Headers.isValidValue reason
+                 then
+                   (case (parseStatus codeStr, parseHeaderLines rest) of
+                        (SOME code, SOME hs) =>
+                          SOME { version = version, status = code, reason = reason,
+                                 headers = hs,
+                                 body = String.extract (s, bodyStart, NONE) }
+                      | _ => NONE)
+                 else NONE
+             | NONE => NONE)
+      | _ => NONE
 
   fun renderHeaders hs =
     String.concat
@@ -125,6 +171,24 @@ struct
       , renderHeaders headers
       , crlf
       , body ]
+
+  fun checkHeaders hs =
+    List.all (fn (k, v) => Headers.isValidName k andalso Headers.isValidValue v)
+             (Headers.toList hs)
+
+  fun checkRequest ({ method, target, version, headers, ... } : request) =
+    isValidMethod method andalso isValidTarget target
+    andalso isValidVersion version andalso checkHeaders headers
+
+  fun checkResponse ({ version, status, reason, headers, ... } : response) =
+    isValidVersion version andalso status >= 100 andalso status <= 999
+    andalso Headers.isValidValue reason andalso checkHeaders headers
+
+  fun serializeRequestChecked r =
+    if checkRequest r then SOME (serializeRequest r) else NONE
+
+  fun serializeResponseChecked r =
+    if checkResponse r then SOME (serializeResponse r) else NONE
 
   fun targetUri ({ target, ... } : request) = Uri.parse target
 
@@ -145,7 +209,7 @@ struct
       body
 
   fun redirectWith code location =
-    response code (Headers.fromList [("Location", location)]) ""
+    response code (Headers.fromList [("Location", location), ("Content-Length", "0")]) ""
 
   fun redirect location = redirectWith 302 location
 
@@ -166,70 +230,37 @@ struct
 
   (* ---- framing ---- *)
 
-  fun hexToInt s =
-    let
-      (* parse hex chunk size, stopping at first ';' (chunk extensions) *)
-      val core = hd (String.fields (fn c => c = #";") s)
-      fun loop i acc =
-        if i >= String.size core then SOME acc
-        else
-          let val c = String.sub (core, i) in
-            case (if c >= #"0" andalso c <= #"9" then SOME (Char.ord c - Char.ord #"0")
-                  else if c >= #"a" andalso c <= #"f" then SOME (Char.ord c - Char.ord #"a" + 10)
-                  else if c >= #"A" andalso c <= #"F" then SOME (Char.ord c - Char.ord #"A" + 10)
-                  else NONE) of
-                SOME d => loop (i + 1) (acc * 16 + d)
-              | NONE => NONE
-          end
-    in
-      if core = "" then NONE else loop 0 0
-    end
+  (* chunk-size in hex, up to the first ';' (chunk extensions are ignored) *)
+  fun parseChunkSize s = parseDigits 16 (hd (String.fields (fn c => c = #";") s))
 
   fun decodeChunked input =
     let
       val n = String.size input
-      (* read up to next CRLF (or LF), returning (line, indexAfter) *)
-      fun readLine i =
-        let
-          fun find j =
-            if j >= n then NONE
-            else if String.sub (input, j) = #"\n" then SOME j
-            else find (j + 1)
-        in
-          case find i of
-              NONE => NONE
-            | SOME j =>
-                let
-                  val raw = String.substring (input, i, j - i)
-                  val raw = if String.isSuffix "\r" raw
-                            then String.substring (raw, 0, String.size raw - 1) else raw
-                in SOME (raw, j + 1) end
-        end
+      (* index after the line terminator that must sit at i *)
+      fun lineEnd i =
+        case readLine input i of
+            SOME ("", next) => SOME next
+          | _ => NONE
+      (* the trailer section is checked, then dropped *)
+      fun trailersOk i =
+        case readSection input i of
+            SOME (lines, _) => isSome (parseHeaderLines lines)
+          | NONE => false
       fun loop i acc =
-        case readLine i of
+        case readLine input i of
             NONE => NONE
           | SOME (sizeLine, i1) =>
-              (case hexToInt sizeLine of
+              (case parseChunkSize sizeLine of
                    NONE => NONE
-                 | SOME 0 => SOME (String.concat (List.rev acc))   (* last chunk; ignore trailers *)
+                 | SOME 0 =>
+                     if trailersOk i1 then SOME (String.concat (List.rev acc)) else NONE
                  | SOME size =>
-                     if i1 + size > n then NONE
+                     if size > n - i1 then NONE
                      else
-                       let
-                         val chunk = String.substring (input, i1, size)
-                         (* skip trailing CRLF after the chunk data *)
-                         val afterData = i1 + size
-                         val afterCrlf =
-                           if afterData + 1 < n
-                              andalso String.sub (input, afterData) = #"\r"
-                              andalso String.sub (input, afterData + 1) = #"\n"
-                           then afterData + 2
-                           else if afterData < n andalso String.sub (input, afterData) = #"\n"
-                           then afterData + 1
-                           else afterData
-                       in
-                         loop afterCrlf (chunk :: acc)
-                       end)
+                       (case lineEnd (i1 + size) of
+                            NONE => NONE
+                          | SOME next =>
+                              loop next (String.substring (input, i1, size) :: acc)))
     in
       loop 0 []
     end
@@ -248,20 +279,36 @@ struct
       else toHex size ^ crlf ^ body ^ crlf ^ "0" ^ crlf ^ crlf
     end
 
+  (* Members of a comma-separated field value, over all lines of the field. *)
+  fun listMembers headers name =
+    List.map trim
+      (List.concat (List.map (String.fields (fn c => c = #","))
+                             (Headers.getAll headers name)))
+
+  (* If chunked is the last transfer coding, applied once, decode it. If it is
+     not among them, the body runs to the end of the connection. Any other
+     mention of chunked is an error. *)
+  fun decodeTransfer headers raw =
+    let
+      fun mentions t = String.isSubstring "chunked" t
+      val codings = List.filter (fn t => t <> "")
+        (List.map (String.map Char.toLower) (listMembers headers "Transfer-Encoding"))
+    in
+      case List.filter mentions codings of
+          [] => SOME raw
+        | [_] => if List.last codings = "chunked" then decodeChunked raw else NONE
+        | _ => NONE
+    end
+
   fun decodeBody headers raw =
-    case Headers.get headers "Transfer-Encoding" of
-        SOME te =>
-          if String.isSubstring "chunked" (String.map Char.toLower te)
-          then decodeChunked raw
-          else SOME raw
-      | NONE =>
-          (case Headers.get headers "Content-Length" of
-               SOME lenStr =>
-                 (case parseIntBounded (trim lenStr) of
-                      SOME len =>
-                        if len <= String.size raw
-                        then SOME (String.substring (raw, 0, len))
-                        else NONE
-                    | NONE => NONE)
-             | NONE => SOME raw)
+    if Headers.has headers "Transfer-Encoding" then decodeTransfer headers raw
+    else if Headers.has headers "Content-Length"
+    then
+      (case List.map parseContentLength (listMembers headers "Content-Length") of
+           SOME len :: others =>
+             if List.all (fn x => x = SOME len) others andalso len <= String.size raw
+             then SOME (String.substring (raw, 0, len))
+             else NONE
+         | _ => NONE)
+    else SOME raw
 end
