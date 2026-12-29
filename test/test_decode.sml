@@ -108,6 +108,25 @@ struct
       (* A normal, in-range Content-Length still frames exactly. *)
       val rok = safeFeed "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA"
       val () = checkString "normal Content-Length still frames" ("SOME hello", optBody rok)
+
+      val () = section "negative Content-Length"
+      fun cl v = safeFeed ("HTTP/1.1 200 OK\r\nContent-Length: " ^ v ^ "\r\n\r\nhello")
+      fun failedWith (Httpc.Failed m) = m | failedWith _ = "not Failed"
+      val () = checkString "-5" ("negative Content-Length", failedWith (cl "-5"))
+      val () = checkString "-1" ("negative Content-Length", failedWith (cl "-1"))
+      val () = checkString "below the 32-bit range"
+                 ("negative Content-Length", failedWith (cl "-99999999999"))
+      val () = checkString "0 is an empty body" ("SOME ", optBody (cl "0"))
+
+      val () = section "oversized chunk size"
+      fun ch size = safeFeed ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ^ size)
+      val () = checkString "80000000 -> Failed"
+                 ("malformed chunked body", failedWith (ch "80000000\r\n"))
+      val () = checkString "20 hex digits -> Failed"
+                 ("malformed chunked body", failedWith (ch "FFFFFFFFFFFFFFFFFFFF\r\n"))
+      val () = check "7FFFFFFF -> NeedMore" (isNeedMore (ch "7FFFFFFF\r\nabc"))
+      val () = checkString "leading zeros do not count"
+                 ("SOME hello", optBody (ch "000000000005\r\nhello\r\n0\r\n\r\n"))
     in () end
 
   and optBody p = (case bodyOf p of SOME b => "SOME " ^ b | NONE => "NONE")

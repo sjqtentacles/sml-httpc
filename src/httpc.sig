@@ -37,7 +37,10 @@ sig
      A Host header is added from the URL authority if the caller did not supply
      one; a Content-Length is added for a non-empty body when neither
      Content-Length nor Transfer-Encoding was supplied. Raises Httpc if the URL
-     has no authority (host). *)
+     has no authority (host), or if a part would change the structure of the
+     request: a method or header name that is not an RFC 9110 token, a space or
+     control character in the host, path or query, or CR, LF or NUL in a header
+     value. *)
   val buildRequest : request -> { hostport : string, bytes : string }
 
   (* Opaque incremental response decoder. *)
@@ -57,7 +60,8 @@ sig
      oversized or non-numeric value is treated as absent (close-delimited
      framing) rather than raising Overflow, so behaviour is identical under
      MLton (32-bit Int) and Poly/ML (63-bit Int); both are fixed width, only
-     IntInf is arbitrary precision. *)
+     IntInf is arbitrary precision. A negative Content-Length, or a chunk size
+     above the same range, is Failed. *)
   val feed : conn -> string -> progress
 
   (* Signal that the peer closed the connection (end of stream). Completes a

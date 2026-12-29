@@ -20,11 +20,12 @@ struct
      width; only IntInf is arbitrary), so a plain Int.fromString raises
      Overflow on MLton for a value past 2^31 while Poly/ML would accept it: a
      crash and a cross-compiler divergence. Parse via IntInf and bound to a
-     fixed 32-bit signed range so both compilers behave identically. *)
+     fixed 32-bit signed range so both compilers behave identically. Every
+     negative value, however large, is returned as ~1 for the caller to reject. *)
   fun parseIntBounded s =
     case IntInf.fromString s of
-        SOME n => if n >= ~2147483648 andalso n <= 2147483647
-                  then SOME (IntInf.toInt n) else NONE
+        SOME n => if n < 0 then SOME ~1
+                  else if n <= 2147483647 then SOME (IntInf.toInt n) else NONE
       | NONE => NONE
 
   fun findChar c s =
@@ -54,6 +55,7 @@ struct
 
   fun containsSub sub s = String.isSubstring sub s
 
+  (* NONE for non-hex input and for values above 2^31 - 1 (0x7FFFFFFF). *)
   fun hexToInt s =
     let
       fun dig c = if c >= #"0" andalso c <= #"9" then SOME (Char.ord c - 48)
@@ -63,7 +65,7 @@ struct
       fun go (i, acc) =
         if i >= String.size s then SOME acc
         else case dig (String.sub (s, i)) of
-               SOME d => go (i + 1, acc * 16 + d)
+               SOME d => if acc > 0x7FFFFFF then NONE else go (i + 1, acc * 16 + d)
              | NONE => NONE
     in if s = "" then NONE else go (0, 0) end
 
@@ -86,6 +88,22 @@ struct
          SOME i => (String.substring (s, 0, i), SOME (String.extract (s, i + 1, NONE)))
        | NONE => (s, NONE))
 
+  (* RFC 9110 section 5.6.2 token: a method or header name *)
+  fun isToken s =
+    s <> "" andalso
+    CharVector.all
+      (fn c => Char.isAscii c
+               andalso (Char.isAlphaNum c
+                        orelse Char.contains "!#$%&'*+-.^_`|~" c)) s
+
+  (* no space, control character or DEL *)
+  fun isVisible s = CharVector.all (fn c => c > #" " andalso c <> #"\127") s
+
+  fun isHeaderValue s =
+    CharVector.all (fn c => c <> #"\r" andalso c <> #"\n" andalso c <> #"\000") s
+
+  fun require ok msg = if ok then () else raise Httpc msg
+
   fun buildRequest {method, url, headers, body} =
     let
       val uri = Uri.parse url
@@ -102,6 +120,14 @@ struct
                  | NONE => if scheme = "https" then "443" else "80"
       val path = let val p = #path uri in if p = "" then "/" else p end
       val target = path ^ (case #query uri of SOME q => "?" ^ q | NONE => "")
+      val () = require (isToken method) "method is not a token"
+      val () = require (isVisible hostport0) "space or control character in host"
+      val () = require (isVisible target) "space or control character in request target"
+      val () = List.app
+                 (fn (k, v) =>
+                    (require (isToken k) "header name is not a token";
+                     require (isHeaderValue v) "CR, LF or NUL in header value"))
+                 headers
       val hasHost = List.exists (fn (k, _) => lower k = "host") headers
       val hasCL   = List.exists (fn (k, _) => lower k = "content-length") headers
       val hasTE   = List.exists (fn (k, _) => lower k = "transfer-encoding") headers
@@ -179,10 +205,10 @@ struct
                | SOME 0 => skipTrailers (crlf + 2)
                | SOME sz =>
                    let val dataStart = crlf + 2
-                       val dataEnd = dataStart + sz
-                   in if dataEnd + 2 > n then ChunkNeed
-                      else if not (crlfAt dataEnd) then ChunkBad
-                      else loop (dataEnd + 2)
+                   in (* compare before adding: sz may be close to maxInt *)
+                      if sz > n - dataStart - 2 then ChunkNeed
+                      else if not (crlfAt (dataStart + sz)) then ChunkBad
+                      else loop (dataStart + sz + 2)
                    end
             end
       and skipTrailers pos =
@@ -236,7 +262,8 @@ struct
                 else
                   (case clOpt of
                      SOME nlen =>
-                       if String.size rest >= nlen
+                       if nlen < 0 then Failed "negative Content-Length"
+                       else if String.size rest >= nlen
                        then complete (String.substring (rest, 0, nlen))
                                      (String.extract (rest, nlen, NONE))
                        else if atEof then Failed "truncated body" else more ()
