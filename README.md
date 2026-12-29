@@ -26,7 +26,7 @@ both [MLton](http://mlton.org/) and [Poly/ML](https://www.polyml.org/).
 
 ## Status
 
-- 51 assertions, green on MLton and Poly/ML (byte-identical output).
+- 75 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-http` + `sml-uri` (Layout B), so the repo builds standalone.
 - **Robust `Content-Length` parsing.** The decoder range-checks the
   `Content-Length` header via `IntInf`, bounded to a fixed 32-bit signed range:
@@ -34,11 +34,13 @@ both [MLton](http://mlton.org/) and [Poly/ML](https://www.polyml.org/).
   failure) instead of raising `Overflow`. On this toolchain MLton's `Int` is
   32-bit and Poly/ML's is 63-bit (both fixed width; only `IntInf` is arbitrary
   precision), so an unchecked parse would crash on MLton and diverge from
-  Poly/ML.
+  Poly/ML. A negative length, or a chunk size above the same range, is `Failed`.
 - Covered behaviour:
   - **buildRequest** — origin-form request-target, `Host` derived from the URL
     authority (userinfo stripped), default ports (80/443), automatic
-    `Content-Length` for a non-empty body.
+    `Content-Length` for a non-empty body. Raises `Httpc` for a method, target
+    or header that would change the structure of the request (CR, LF, NUL, a
+    space in the target, a header name that is not a token).
   - **Response framing** fed whole, byte-by-byte, and in odd-sized chunks:
     Content-Length bodies, `Transfer-Encoding: chunked` reassembly,
     close-delimited bodies (via `finish`), bodyless statuses (204/304/1xx) and

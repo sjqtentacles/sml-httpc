@@ -50,5 +50,30 @@ struct
 
       val () = checkRaises "no authority raises"
         (fn () => Httpc.buildRequest {method="GET", url="/relative/only", headers=[], body=""})
+
+      val () = section "buildRequest rejects parts that would split the request"
+      fun rejects name (m, u, h) =
+        check name ((ignore (Httpc.buildRequest {method=m, url=u, headers=h, body=""}); false)
+                    handle Httpc.Httpc _ => true)
+      val ok = "http://h/a"
+      val () = rejects "CRLF in path" ("GET", "http://h/a\r\nX: 1", [])
+      val () = rejects "space in path" ("GET", "http://h/a b", [])
+      val () = rejects "NUL in path" ("GET", "http://h/a\000", [])
+      val () = rejects "DEL in path" ("GET", "http://h/a\127", [])
+      val () = rejects "LF in query" ("GET", "http://h/a?x\ny", [])
+      val () = rejects "space in query" ("GET", "http://h/a?x y", [])
+      val () = rejects "CRLF in host" ("GET", "http://h\r\nX: 1/a", [])
+      val () = rejects "CRLF in host with caller Host" ("GET", "http://h\r\nX: 1/a", [("Host", "h")])
+      val () = rejects "space in method" ("GET /x", ok, [])
+      val () = rejects "empty method" ("", ok, [])
+      val () = rejects "space in header name" ("GET", ok, [("A b", "c")])
+      val () = rejects "colon in header name" ("GET", ok, [("A:", "c")])
+      val () = rejects "empty header name" ("GET", ok, [("", "c")])
+      val () = rejects "CRLF in header value" ("GET", ok, [("A", "c\r\nB: d")])
+      val () = rejects "NUL in header value" ("GET", ok, [("A", "\000")])
+      val r8 = Httpc.buildRequest
+        {method="M-SEARCH", url="http://h/%20?q=%0D%0A", headers=[("X_a.1", "b c\td;\"e\"")], body=""}
+      val () = checkString "token method, escaped target, spaces and tab in value"
+        ("M-SEARCH /%20?q=%0D%0A HTTP/1.1\r\nHost: h\r\nX_a.1: b c\td;\"e\"\r\n\r\n", #bytes r8)
     in () end
 end
