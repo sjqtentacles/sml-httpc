@@ -26,7 +26,7 @@ both [MLton](http://mlton.org/) and [Poly/ML](https://www.polyml.org/).
 
 ## Status
 
-- 146 assertions, green on MLton and Poly/ML (byte-identical output).
+- 156 assertions, green on MLton and Poly/ML (byte-identical output).
 - Vendors `sml-http` + `sml-uri` (Layout B), so the repo builds standalone.
 - **Strict `Content-Length` parsing.** A value that is not plain digits, that is
   over 2147483647, or that is repeated with different values is `Failed`, as RFC

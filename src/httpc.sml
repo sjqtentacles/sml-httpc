@@ -195,10 +195,18 @@ struct
                 (CharVectorSlice.full pattern)
     end
 
+  (* The transfer codings applied to the body. "identity" is none: RFC 9112
+     dropped the name, but it was legal in HTTP/1.1 before (RFC 2616 section
+     3.6), next to a Content-Length that counts. *)
+  fun transferCodings hdrs =
+    case Headers.getCombined hdrs "Transfer-Encoding" of
+        SOME v => List.filter (fn t => t <> "identity") (tokens v)
+      | NONE => []
+
   (* true if chunked is the last transfer coding, and so frames the body; its
      parameters, which mean nothing, are ignored *)
-  fun endsChunked v =
-    case List.rev (tokens v) of
+  fun endsChunked codings =
+    case List.rev codings of
         last :: _ => trim (hd (String.fields (fn c => c = #";") last)) = "chunked"
       | [] => false
 
@@ -312,11 +320,9 @@ struct
                 (* Transfer-Encoding overrides a Content-Length, good or bad.
                    Without a final chunked the body runs to the end of the
                    stream (RFC 9112 section 6.3). *)
-                val hasTE = Headers.has hdrs "Transfer-Encoding"
-                val isChunked =
-                  (case Headers.getCombined hdrs "Transfer-Encoding" of
-                     SOME v => endsChunked v
-                   | NONE => false)
+                val codings = transferCodings hdrs
+                val hasTE = not (List.null codings)
+                val isChunked = endsChunked codings
                 val length =
                   if hasTE then NoLength
                   else contentLength (Headers.getAll hdrs "Content-Length")

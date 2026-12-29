@@ -65,7 +65,8 @@ sig
      nothing raises Overflow. A Content-Length is ignored when the response has
      no body or has a Transfer-Encoding; with both fields keepAlive is false.
      The body is chunked if chunked is the last transfer coding; with any other
-     Transfer-Encoding it runs to the end of the stream. *)
+     Transfer-Encoding it runs to the end of the stream. An empty one, or the
+     old "identity", counts as no Transfer-Encoding. *)
   val feed : conn -> string -> progress
 
   (* Signal that the peer closed the connection (end of stream). Completes a

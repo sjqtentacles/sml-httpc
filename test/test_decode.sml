@@ -160,6 +160,19 @@ struct
       val () = checkString "only chunked: keep-alive" ("SOME true", optKa (te "Transfer-Encoding: chunked"))
       val () = checkString "another coding wins over Content-Length"
                  (raw, optBody (toEnd (te "Transfer-Encoding: gzip\r\nContent-Length: 3")))
+      (* RFC 2616 section 3.6: "identity" is no coding, so the length counts *)
+      val () = List.app
+        (fn v =>
+          let val p = te ("Transfer-Encoding: " ^ v ^ "\r\nContent-Length: 3")
+          in
+            checkString ("Content-Length counts: \"" ^ v ^ "\"") ("SOME 5\r\n", optBody p);
+            checkString ("keep-alive: \"" ^ v ^ "\"") ("SOME true", optKa p)
+          end)
+        ["identity", "Identity", "", ","]
+      val () = checkString "chunked, identity is chunked"
+                 ("SOME hello", optBody (te "Transfer-Encoding: chunked, identity"))
+      val () = check "identity alone needs the end of the stream"
+                 (isNeedMore (te "Transfer-Encoding: identity"))
 
       val () = section "CONNECT"
       fun connect s = Httpc.feed (Httpc.newConnForMethod "CONNECT") s
