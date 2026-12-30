@@ -30,4 +30,13 @@ struct
   fun remove hs name = List.filter (fn (k, _) => not (eqName k name)) hs
 
   fun set hs name value = remove hs name @ [(name, value)]
+
+  fun isTokenChar c =
+    Char.isAlphaNum c orelse Char.contains "!#$%&'*+-.^_`|~" c
+
+  fun isValidName s = s <> "" andalso List.all isTokenChar (String.explode s)
+
+  fun isValidValue s =
+    not (List.exists (fn c => c = #"\r" orelse c = #"\n" orelse c = #"\000")
+                     (String.explode s))
 end

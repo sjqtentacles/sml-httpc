@@ -12,9 +12,9 @@ struct
           else (Percent.decodeForm (Substring.string k),
                 Percent.decodeForm (Substring.string (Substring.triml 1 rest)))
 
-  fun parse "" = []
-    | parse s =
-        List.map parsePair (String.fields (fn c => c = #"&") s)
+  (* String.tokens drops empty fields, as the WHATWG parser does. *)
+  fun parse s =
+    List.map parsePair (String.tokens (fn c => c = #"&") s)
 
   fun build pairs =
     String.concatWith "&"

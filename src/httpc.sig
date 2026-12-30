@@ -37,8 +37,9 @@ sig
      A Host header is added from the URL authority if the caller did not supply
      one; a Content-Length is added for a non-empty body when neither
      Content-Length nor Transfer-Encoding was supplied. Raises Httpc if the URL
-     has no authority (host), or if a part would change the structure of the
-     request: a method or header name that is not an RFC 9110 token, a space or
+     has no host or a malformed one, a port that is not 1 to 65535 (an empty
+     port is the default one), or a scheme other than http or https; and if a
+     part would change the structure of the request: a method or header name that is not an RFC 9110 token, a space or
      control character in the host, path or query, or CR, LF or NUL in a header
      value. *)
   val buildRequest : request -> { hostport : string, bytes : string }
@@ -47,7 +48,8 @@ sig
   type conn
   val newConn : unit -> conn
   (* As newConn, but tells the decoder the request method, so a HEAD response
-     (which carries no body even with a Content-Length) is framed correctly. *)
+     (which carries no body even with a Content-Length) is framed correctly, and
+     so is a 2xx response to CONNECT: its `leftover` is the tunnel's bytes. *)
   val newConnForMethod : string -> conn
 
   datatype progress =
@@ -55,16 +57,20 @@ sig
     | Complete of { response : Http.response, leftover : string, keepAlive : bool }
     | Failed of string
 
-  (* Feed received bytes into the decoder. A Content-Length that is not plain
+  (* Feed received bytes into the decoder. The status line has to be HTTP/d.d and
+     a three-digit code. A Content-Length that is not plain
      digits, that is over 2147483647, or that is repeated with different values
      is Failed (RFC 9112 section 6.3), as is a chunk size over 2147483647. The
      limit is the same under MLton (32-bit Int) and Poly/ML (63-bit Int), and
-     nothing raises Overflow. A bad Content-Length is ignored when the response
-     has no body or has a Transfer-Encoding. *)
+     nothing raises Overflow. A Content-Length is ignored when the response has
+     no body or has a Transfer-Encoding; with both fields keepAlive is false.
+     The body is chunked if chunked is the last transfer coding; with any other
+     Transfer-Encoding it runs to the end of the stream. An empty one, or the
+     old "identity", counts as no Transfer-Encoding. *)
   val feed : conn -> string -> progress
 
   (* Signal that the peer closed the connection (end of stream). Completes a
-     close-delimited response (no Content-Length, not chunked); otherwise
+     close-delimited response (no usable Content-Length, not chunked); otherwise
      Failed if the message is still truncated. *)
   val finish : conn -> progress
 

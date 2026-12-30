@@ -20,7 +20,11 @@ sig
 
   (* Parse any URI or relative reference (RFC 3986 Appendix B regex). Total. *)
   val parse    : string -> uri
-  (* Reassemble (RFC 3986 section 5.3). toString o parse is the identity. *)
+  (* Reassemble (RFC 3986 section 5.3). toString o parse is the identity.
+     A path that would read back as another component is adjusted: "/" is put
+     before a path that does not start with one after an authority, "/." before
+     a path starting with "//" without an authority, and "./" before a relative
+     path whose start looks like a scheme. *)
   val toString : uri -> string
 
   (* Resolve a (possibly relative) reference against a base URI
@@ -36,14 +40,19 @@ sig
   (* RFC 3986 section 6 syntax-based normalization: lowercase the scheme and
      host, drop the default port for the scheme (http 80, https 443, ftp 21,
      ws 80, wss 443), normalize percent-encoding (uppercase hex, decode
-     unreserved), and remove_dot_segments on the path. Does not normalize the
+     unreserved), and remove_dot_segments on the path. A relative-path
+     reference keeps the leading ".." segments it needs, so it still resolves to
+     the same URI: "a/../../b" -> "../b", "a/.." -> "./". Does not normalize the
      empty path; pass the result through `toString` to serialize. *)
   val normalize : uri -> uri
 
   (* RFC 3986 section 5 in reverse: produce a (relative) reference r such that
      `resolve base r` reproduces target. When base and target do not share a
      scheme and authority, or base's path is not a prefix of target's, the
-     target is returned unchanged (mirrors java.net.URI.relativize). *)
+     target is returned unchanged (mirrors java.net.URI.relativize). It is also
+     returned unchanged in the rare case that no relative reference works, e.g.
+     from "http://a?q" to "http://a". Dot segments in target's path may come
+     back removed, as `resolve` removes them. *)
   val relativize : uri -> uri -> uri   (* relativize base target *)
 
   (* Component setters returning a modified URI. *)

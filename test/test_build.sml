@@ -51,6 +51,25 @@ struct
       val () = checkRaises "no authority raises"
         (fn () => Httpc.buildRequest {method="GET", url="/relative/only", headers=[], body=""})
 
+      val () = section "buildRequest host, port and scheme"
+      fun built u =
+        (let val {hostport, bytes} = Httpc.buildRequest {method="GET", url=u, headers=[], body=""}
+         in hostport ^ " | " ^ bytes end) handle Httpc.Httpc _ => "Httpc"
+      fun expect (u, hostport, host) =
+        checkString u (hostport ^ " | GET /p HTTP/1.1\r\nHost: " ^ host ^ "\r\n\r\n", built u)
+      val () = expect ("http://h:/p", "h:80", "h")
+      val () = expect ("https://[::1]:/p", "[::1]:443", "[::1]")
+      val () = expect ("HTTP://[::1]:8080/p", "[::1]:8080", "[::1]:8080")
+      val () = expect ("http://a@b@h/p", "h:80", "h")
+      val () = expect ("//h/p", "h:80", "h")
+      val () = expect ("http://h:1/p", "h:1", "h:1")
+      val () = expect ("http://h:65535/p", "h:65535", "h:65535")
+      val () = List.app (fn u => checkString ("rejects " ^ u) ("Httpc", built u))
+        ["http:///p", "http://:80/p", "http://u@/p", "http://[]/p", "http://h:abc/p",
+         "http://h:0/p", "http://h:65536/p", "http://h:-1/p", "http://h:80x/p",
+         "http://h:99999999999999999999/p", "http://::1/p", "http://[::1]x/p",
+         "http://[::1/p", "ftp://h/p"]
+
       val () = section "buildRequest rejects parts that would split the request"
       fun rejects name (m, u, h) =
         check name ((ignore (Httpc.buildRequest {method=m, url=u, headers=h, body=""}); false)

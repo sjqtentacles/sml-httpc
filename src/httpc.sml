@@ -40,7 +40,11 @@ struct
                    else if matchAt i then SOME i else loop (i + 1)
     in if nn = 0 then SOME start else loop start end
 
-  fun containsSub sub s = String.isSubstring sub s
+  (* the items of a comma-separated list, trimmed and in lower case; empty
+     items are skipped (RFC 9110 section 5.6.1.2) *)
+  fun tokens s =
+    List.filter (fn t => t <> "")
+      (List.map (lower o trim) (String.fields (fn c => c = #",") s))
 
   (* NONE for non-hex input and for values above 2^31 - 1 (0x7FFFFFFF). *)
   fun hexToInt s =
@@ -58,7 +62,8 @@ struct
 
   (* ---------------- request building ---------------- *)
 
-  (* split host[:port], handling [ipv6] literals *)
+  (* split host[:port], handling [ipv6] literals; anything else after the ']'
+     stays in the host, which checkHost then rejects *)
   fun splitHostPort s =
     if String.size s > 0 andalso String.sub (s, 0) = #"[" then
       (case findChar #"]" s of
@@ -67,7 +72,7 @@ struct
                val rest = String.extract (s, j + 1, NONE)
            in if String.size rest > 0 andalso String.sub (rest, 0) = #":"
               then (host, SOME (String.extract (rest, 1, NONE)))
-              else (host, NONE)
+              else (s, NONE)
            end
        | NONE => (s, NONE))
     else
@@ -91,6 +96,25 @@ struct
 
   fun require ok msg = if ok then () else raise Httpc msg
 
+  (* A host is not empty, and has ':' or brackets only as an [ipv6] literal. *)
+  fun checkHost host =
+    let
+      val n = String.size host
+      val literal = n > 2 andalso String.sub (host, 0) = #"["
+                    andalso String.sub (host, n - 1) = #"]"
+      val inner = if literal then String.substring (host, 1, n - 2) else host
+      val bad = if literal then "[]@" else "[]@:"
+    in
+      require (host <> "") "URL has an empty host";
+      require (CharVector.all (fn c => not (Char.contains bad c)) inner) "malformed host"
+    end
+
+  (* 1..65535 in at most five digits, so Int.fromString cannot overflow *)
+  fun isPort s =
+    String.size s <= 5 andalso s <> "" andalso CharVector.all Char.isDigit s
+    andalso (case Int.fromString s of SOME n => n >= 1 andalso n <= 65535
+                                    | NONE => false)
+
   fun buildRequest {method, url, headers, body} =
     let
       val uri = Uri.parse url
@@ -98,13 +122,20 @@ struct
       val auth = case #authority uri of
                    SOME a => a
                  | NONE => raise Httpc "URL has no authority (host)"
-      val hostport0 = case findChar #"@" auth of
+      val () = require (scheme = "http" orelse scheme = "https")
+                 "URL scheme is not http or https"
+      val afterUser = case lastIndexOf #"@" auth of
                         SOME i => String.extract (auth, i + 1, NONE)
                       | NONE => auth
-      val (host, portOpt) = splitHostPort hostport0
-      val port = case portOpt of
-                   SOME p => p
-                 | NONE => if scheme = "https" then "443" else "80"
+      val (host, portOpt) = splitHostPort afterUser
+      val default = if scheme = "https" then "443" else "80"
+      (* an empty port means the default one (RFC 3986 section 3.2.3) *)
+      val (port, hostport0) = case portOpt of
+                                SOME "" => (default, host)
+                              | SOME p => (p, afterUser)
+                              | NONE => (default, afterUser)
+      val () = checkHost host
+      val () = require (isPort port) "URL port is not a number from 1 to 65535"
       val path = let val p = #path uri in if p = "" then "/" else p end
       val target = path ^ (case #query uri of SOME q => "?" ^ q | NONE => "")
       val () = require (isToken method) "method is not a token"
@@ -145,6 +176,40 @@ struct
 
   fun isHead method = lower method = "head"
 
+  (* a 2xx answer to CONNECT ends at its head: the tunnel begins there *)
+  fun opensTunnel (method, status) =
+    lower method = "connect" andalso status >= 200 andalso status < 300
+
+  (* The head starts with a status line: HTTP/d.d, a space, a three-digit
+     code, and then a space or the end of the line (RFC 9112 section 4). *)
+  fun hasStatusLine head =
+    let
+      fun ok (i, #"d") = Char.isDigit (String.sub (head, i))
+        | ok (i, #"$") = Char.contains " \r\n" (String.sub (head, i))
+        | ok (i, c) = String.sub (head, i) = c
+      val pattern = "HTTP/d.d ddd$"
+    in
+      String.size head >= String.size pattern
+      andalso CharVectorSlice.foldli
+                (fn (i, c, acc) => acc andalso ok (i, c)) true
+                (CharVectorSlice.full pattern)
+    end
+
+  (* The transfer codings applied to the body. "identity" is none: RFC 9112
+     dropped the name, but it was legal in HTTP/1.1 before (RFC 2616 section
+     3.6), next to a Content-Length that counts. *)
+  fun transferCodings hdrs =
+    case Headers.getCombined hdrs "Transfer-Encoding" of
+        SOME v => List.filter (fn t => t <> "identity") (tokens v)
+      | NONE => []
+
+  (* true if chunked is the last transfer coding, and so frames the body; its
+     parameters, which mean nothing, are ignored *)
+  fun endsChunked codings =
+    case List.rev codings of
+        last :: _ => trim (hd (String.fields (fn c => c = #";") last)) = "chunked"
+      | [] => false
+
   fun withBody (r : Http.response) b : Http.response =
     { version = #version r, status = #status r, reason = #reason r
     , headers = #headers r, body = b }
@@ -155,10 +220,13 @@ struct
     in
       case Headers.getCombined (#headers r) "Connection" of
         SOME v =>
-          let val c = lower v
-          in if containsSub "close" c then false
-             else if containsSub "keep-alive" c then true
-             else default
+          let
+            val options = tokens v
+            fun has t = List.exists (fn x => x = t) options
+          in
+            if has "close" then false
+            else if has "keep-alive" then true
+            else default
           end
       | NONE => default
     end
@@ -244,24 +312,25 @@ struct
           val head = String.substring (all, 0, headEnd)
           val rest = String.extract (all, headEnd, NONE)
         in
-          case Http.parseResponse head of
+          case (if hasStatusLine head then Http.parseResponse head else NONE) of
             NONE => Failed "malformed response head"
           | SOME resp =>
               let
                 val hdrs = #headers resp
-                val isChunked =
-                  (case Headers.getCombined hdrs "Transfer-Encoding" of
-                     SOME v => containsSub "chunked" (lower v)
-                   | NONE => false)
-                (* Transfer-Encoding overrides a Content-Length, so a bad one
-                   next to it is no error *)
+                (* Transfer-Encoding overrides a Content-Length, good or bad.
+                   Without a final chunked the body runs to the end of the
+                   stream (RFC 9112 section 6.3). *)
+                val codings = transferCodings hdrs
+                val hasTE = not (List.null codings)
+                val isChunked = endsChunked codings
                 val length =
-                  case contentLength (Headers.getAll hdrs "Content-Length") of
-                      BadLength why => if Headers.has hdrs "Transfer-Encoding"
-                                       then NoLength else BadLength why
-                    | other => other
+                  if hasTE then NoLength
+                  else contentLength (Headers.getAll hdrs "Content-Length")
                 val noBody = isHead method orelse statusNoBody (#status resp)
+                             orelse opensTunnel (method, #status resp)
+                (* a peer that sends both may disagree with us on the framing *)
                 val ka = keepAlive resp
+                         andalso not (hasTE andalso Headers.has hdrs "Content-Length")
                 fun completeKa k b leftover =
                   Complete {response = withBody resp b, leftover = leftover, keepAlive = k}
                 fun complete b leftover = completeKa ka b leftover

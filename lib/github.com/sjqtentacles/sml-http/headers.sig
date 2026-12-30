@@ -27,4 +27,10 @@ sig
   val set     : headers -> string -> string -> headers
   (* Remove all fields of this name. *)
   val remove  : headers -> string -> headers
+
+  (* The collection itself stores any strings. These say whether a field may go
+     on the wire: a name must be a non-empty token (RFC 9110 5.6.2), and a value
+     must not contain CR, LF or NUL (RFC 9110 5.5). *)
+  val isValidName  : string -> bool
+  val isValidValue : string -> bool
 end
