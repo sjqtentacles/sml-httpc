@@ -33,4 +33,41 @@ sig
      must not contain CR, LF or NUL (RFC 9110 5.5). *)
   val isValidName  : string -> bool
   val isValidValue : string -> bool
+
+  (* ---- Notes on the functions above ----
+     `set` removes every field of that name and appends the new one, so the
+     field moves to the end. `getCombined` must not be used for Set-Cookie,
+     whose values may contain commas and cannot be joined (RFC 9110 5.3): use
+     `getAll`. `add` is O(1); lookups are linear in the number of fields. *)
+
+  (* token = 1*tchar (RFC 9110 5.6.2). The same test as isValidName. *)
+  val isToken : string -> bool
+
+  (* Number of field lines. *)
+  val size  : headers -> int
+  (* The distinct field names, in order of first appearance, each in the case
+     of its first appearance. Names are compared case-insensitively. *)
+  val names : headers -> string list
+  (* Left fold over the field lines in order: f (name, value, acc). *)
+  val fold  : (string * string * 'a -> 'a) -> 'a -> headers -> 'a
+  (* Rewrite every field line, keeping the order. *)
+  val map   : (string * string -> string * string) -> headers -> headers
+  (* Keep the field lines for which the predicate holds. The predicate is
+     called on the lines in order, as for map and fold. *)
+  val filter : (string * string -> bool) -> headers -> headers
+  (* The same field lines in the same order: names compared
+     case-insensitively, values exactly. (`headers` is abstract and is not an
+     equality type.) *)
+  val equal : headers * headers -> bool
+
+  (* Split one field value written with the list syntax of RFC 9110 5.6.1
+     (#element): members are separated by commas, optional whitespace around a
+     member is removed, and empty members are dropped. A comma inside a
+     quoted-string (RFC 9110 5.6.4, with backslash escapes) does not separate.
+     Members are returned as written, quotes included. A quoted-string that is
+     never closed runs to the end of the value. *)
+  val splitList : string -> string list
+  (* `splitList` over every line of the field, in order; [] if absent. For
+     fields defined as lists (Accept, Connection, Vary, ...). *)
+  val getList : headers -> string -> string list
 end
